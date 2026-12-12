@@ -62,25 +62,37 @@ export async function syncReminders(data: WorkspaceData): Promise<number> {
   if (status.display !== "granted") return 0;
   const plan = planReminders(data, settings, localNow());
   if (plan.length === 0) return 0;
+  await LocalNotifications.registerActionTypes({ types: [{ id: BILL_ACTIONS, actions: [{ id: "paid", title: "Mark paid", foreground: true }] }] });
   await LocalNotifications.schedule({
     notifications: plan.map((item) => ({
       id: item.id,
       title: item.title,
       body: item.body,
       schedule: { at: localDate(item.at), allowWhileIdle: true },
-      extra: { route: item.route },
+      ...(item.bill ? { actionTypeId: BILL_ACTIONS } : {}),
+      extra: { route: item.route, ...(item.bill ? { billId: item.bill.id, dueDate: item.bill.dueDate } : {}) },
     })),
   });
   return plan.length;
 }
 
-/** Calls `open` with the page a tapped notification points to. */
-export async function onReminderTapped(open: (route: string) => void): Promise<() => void> {
+const BILL_ACTIONS = "kinsenas-bill";
+
+export type ReminderAction =
+  | { kind: "open"; route: string }
+  | { kind: "paid"; billId: string; dueDate: string };
+
+/** Calls `act` when a notification is tapped (open its page) or its "Mark paid" button is pressed. */
+export async function onReminderAction(act: (action: ReminderAction) => void): Promise<() => void> {
   if (!remindersSupported()) return () => undefined;
   const { LocalNotifications } = await import("@capacitor/local-notifications");
   const handle = await LocalNotifications.addListener("localNotificationActionPerformed", (event) => {
-    const route = (event.notification.extra as { route?: unknown } | undefined)?.route;
-    if (typeof route === "string" && route.startsWith("/")) open(route);
+    const extra = (event.notification.extra ?? {}) as { route?: unknown; billId?: unknown; dueDate?: unknown };
+    if (event.actionId === "paid" && typeof extra.billId === "string" && typeof extra.dueDate === "string") {
+      act({ kind: "paid", billId: extra.billId, dueDate: extra.dueDate });
+      return;
+    }
+    if (typeof extra.route === "string" && extra.route.startsWith("/")) act({ kind: "open", route: extra.route });
   });
   return () => void handle.remove();
 }

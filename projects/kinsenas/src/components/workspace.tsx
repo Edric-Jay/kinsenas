@@ -62,6 +62,18 @@ import {
   settleBillOccurrenceRemote,
   skipBillOccurrenceRemote,
 } from "@/lib/supabase/repository";
+import {
+  clearCache,
+  dequeue,
+  discardQueue,
+  enqueue,
+  isNetworkError,
+  markQueueError,
+  QUEUE_CHANGED,
+  readCache,
+  readQueue,
+  writeCache,
+} from "@/lib/offline";
 
 const SAMPLE_KEY = "kinsenas-sample";
 
@@ -92,16 +104,35 @@ export type DialogRequest =
   | { kind: "limit" }
   | { kind: "import"; files?: File[] }
   | { kind: "shared"; files: File[] }
-  | { kind: "bill"; id?: string }
+  | { kind: "bill"; id?: string; draft?: BillDraft }
   | { kind: "transaction"; id: string }
   | { kind: "goal"; id?: string }
   | { kind: "link-bill"; billId: string; occurrenceDate: string };
+
+/** A new bill's starting values, e.g. from a detected subscription. */
+export type BillDraft = {
+  name: string;
+  expectedAmount: number;
+  firstDueDate: string;
+  unit: "week" | "month" | "year";
+  accountId: string | null;
+  categoryId: string | null;
+  bucketId: string | null;
+};
 
 export type ActionResult = { ok: true; id?: string } | { ok: false; error: string };
 
 type WorkspaceValue = {
   mode: "loading" | "signed-out" | "sample" | "user";
   email: string | null;
+  /** Signed in but without a connection: showing the copy saved on this device. */
+  offline: boolean;
+  /** Transactions added offline, not yet saved to the database. */
+  pendingSync: number;
+  /** Why a queued transaction could not be saved, when it was refused (not just offline). */
+  syncError: string | null;
+  syncNow: () => Promise<void>;
+  discardPending: () => void;
   bootError: string | null;
   data: WorkspaceData | null;
   error: string | null;
@@ -193,6 +224,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const dataRef = useRef<WorkspaceData | null>(null);
   dataRef.current = data;
+  const [offline, setOffline] = useState(false);
+  const [queueVersion, setQueueVersion] = useState(0);
+  const userIdRef = useRef<string | null>(null);
+  const [userId, setUserIdState] = useState<string | null>(null);
+  const setUserId = useCallback((id: string | null) => {
+    userIdRef.current = id;
+    setUserIdState(id);
+  }, []);
+  const syncing = useRef(false);
+
+  /** The saved data with the transactions still waiting to sync added, as sample mode would add them. */
+  const withQueue = useCallback((base: WorkspaceData, userId: string): WorkspaceData => {
+    let next = base;
+    for (const item of readQueue(userId)) {
+      const result = saveTransactionLocal(next, item.input);
+      if (result.ok) next = result.data;
+    }
+    return next;
+  }, []);
 
   const applyData = useCallback((next: WorkspaceData) => {
     dataRef.current = next;
@@ -205,36 +255,62 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!supabase) throw new Error("Supabase is not configured.");
     const loaded = await loadWorkspace(supabase);
     const user = await supabase.auth.getUser();
+    const userId = user.data.user?.id ?? null;
+    setUserId(userId);
     setEmail(user.data.user?.email ?? null);
     setMode("user");
     setError(null);
-    dataRef.current = loaded;
-    setData(loaded);
+    setOffline(false);
+    if (userId) writeCache(userId, user.data.user?.email ?? null, loaded);
+    const shown = userId ? withQueue(loaded, userId) : loaded;
+    dataRef.current = shown;
+    setData(shown);
     sessionStorage.removeItem(SAMPLE_KEY);
-  }, []);
+  }, [setUserId, withQueue]);
 
   useEffect(() => {
     const storedPeriod = sessionStorage.getItem(PERIOD_KEY);
     if (storedPeriod && isValidISODate(storedPeriod)) setPeriodStartState(storedPeriod);
     let cancel = false;
+    let sessionUser: { id: string; email: string | null } | null = null;
     async function boot() {
       try {
         const supabase = createBrowserSupabase();
         if (supabase) {
+          // The session is read from this device, so a signed-in user is known even without a connection.
+          const session = (await supabase.auth.getSession()).data.session;
+          sessionUser = session?.user ? { id: session.user.id, email: session.user.email ?? null } : null;
           const auth = await supabase.auth.getUser();
+          if (auth.error && sessionUser && isNetworkError(auth.error)) throw auth.error;
           if (auth.data.user) {
             const loaded = await loadWorkspace(supabase);
             if (cancel) return;
             sessionStorage.removeItem(SAMPLE_KEY);
+            setUserId(auth.data.user.id);
+            writeCache(auth.data.user.id, auth.data.user.email ?? null, loaded);
             setEmail(auth.data.user.email ?? null);
             setMode("user");
-            dataRef.current = loaded;
-            setData(loaded);
+            const shown = withQueue(loaded, auth.data.user.id);
+            dataRef.current = shown;
+            setData(shown);
             return;
           }
         }
       } catch (caught) {
-        if (!cancel) setBootError(caught instanceof Error ? caught.message : "Could not reach Supabase.");
+        if (cancel) return;
+        const cached = sessionUser && isNetworkError(caught) ? readCache(sessionUser.id) : null;
+        if (cached && sessionUser) {
+          // Offline: open the copy saved on this device.
+          setUserId(sessionUser.id);
+          setEmail(cached.email ?? sessionUser.email);
+          setOffline(true);
+          setMode("user");
+          const shown = withQueue(cached.data, sessionUser.id);
+          dataRef.current = shown;
+          setData(shown);
+          return;
+        }
+        setBootError(caught instanceof Error ? caught.message : "Could not reach Supabase.");
       }
       if (cancel) return;
       const sample = readSample();
@@ -250,10 +326,68 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       cancel = true;
     };
-  }, []);
+  }, [setUserId, withQueue]);
+
+  /** Saves the transactions added offline, oldest first; stops at the first one the connection fails on. */
+  const flushQueue = useCallback(async () => {
+    const userId = userIdRef.current;
+    if (!userId || syncing.current || mode !== "user") return;
+    const queue = readQueue(userId);
+    syncing.current = true;
+    try {
+      const supabase = createBrowserSupabase();
+      if (!supabase) return;
+      if (queue.length > 0) {
+        for (const item of queue) {
+          try {
+            await saveTransactionRemote(supabase, item.input, undefined, dataRef.current?.paydays ?? []);
+            dequeue(item.id);
+          } catch (caught) {
+            if (isNetworkError(caught)) {
+              setOffline(true);
+              return;
+            }
+            markQueueError(item.id, caught instanceof Error ? caught.message : "Could not save.");
+          }
+        }
+      }
+      await reloadUser();
+    } catch (caught) {
+      if (isNetworkError(caught)) setOffline(true);
+    } finally {
+      syncing.current = false;
+    }
+  }, [mode, reloadUser]);
+
+  useEffect(() => {
+    const changed = () => setQueueVersion((value) => value + 1);
+    const online = () => void flushQueue();
+    const offlineNow = () => {
+      if (mode === "user") setOffline(true);
+    };
+    window.addEventListener(QUEUE_CHANGED, changed);
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offlineNow);
+    return () => {
+      window.removeEventListener(QUEUE_CHANGED, changed);
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", offlineNow);
+    };
+  }, [flushQueue, mode]);
+
+  // Opened offline, or with transactions still queued from last time: save them once online.
+  useEffect(() => {
+    if (mode !== "user" || !userIdRef.current) return;
+    if (readQueue(userIdRef.current).some((item) => !item.error) && navigator.onLine) void flushQueue();
+  }, [mode, flushQueue]);
 
   const commit = useCallback(
-    async (local: (current: WorkspaceData) => { ok: true; data: WorkspaceData } | { ok: false; error: string; data: WorkspaceData }, remote: () => Promise<void>): Promise<ActionResult> => {
+    async (
+      local: (current: WorkspaceData) => { ok: true; data: WorkspaceData } | { ok: false; error: string; data: WorkspaceData },
+      remote: () => Promise<void>,
+      /** Set for a new transaction: without a connection it is queued instead of refused. */
+      queueable?: TransactionInput,
+    ): Promise<ActionResult> => {
       const current = dataRef.current;
       if (!current) return { ok: false, error: "Workspace is still loading." };
       if (mode === "sample") {
@@ -262,15 +396,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         applyData(result.data);
         return { ok: true };
       }
+      const queueOffline = (): ActionResult => {
+        const userId = userIdRef.current;
+        const result = local(current);
+        if (!result.ok) return { ok: false, error: result.error };
+        if (!userId || !queueable || !enqueue(userId, queueable)) return { ok: false, error: "Too many changes are waiting to sync. Connect to save them first." };
+        setOffline(true);
+        dataRef.current = result.data;
+        setData(result.data);
+        return { ok: true };
+      };
+      if (offline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+        if (queueable) return queueOffline();
+        return { ok: false, error: "You're offline. This change needs a connection; new transactions can be added offline and sync later." };
+      }
       try {
         await remote();
         await reloadUser();
         return { ok: true };
       } catch (caught) {
+        if (queueable && isNetworkError(caught)) return queueOffline();
         return { ok: false, error: caught instanceof Error ? caught.message : "Could not save." };
       }
     },
-    [applyData, mode, reloadUser],
+    [applyData, mode, offline, reloadUser],
   );
 
   const period = useMemo(() => {
@@ -287,6 +436,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return {
       mode,
       email,
+      offline,
+      pendingSync: userId ? readQueue(userId).length : 0,
+      syncError: userId ? (readQueue(userId).find((item) => item.error)?.error ?? null) : null,
+      syncNow: flushQueue,
+      discardPending: () => {
+        if (!userIdRef.current) return;
+        discardQueue(userIdRef.current);
+        void reloadUser().catch(() => undefined);
+      },
       bootError,
       data,
       error,
@@ -378,6 +536,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       signOut: async () => {
         const client = createBrowserSupabase();
         if (client) await client.auth.signOut();
+        clearCache();
+        setUserId(null);
+        setOffline(false);
         dataRef.current = null;
         setData(null);
         setEmail(null);
@@ -405,6 +566,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const result = await commit(
           (current) => saveTransactionLocal(current, input, existingId),
           async () => saveTransactionRemote(supabase(), input, existingId, dataRef.current?.paydays ?? []),
+          existingId ? undefined : input,
         );
         if (!result.ok) return result;
         const id = existingId ?? dataRef.current?.transactions.find((item) => !before.has(item.id))?.id;
@@ -482,7 +644,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         ),
       importRows: (rows) => commit((current) => importParsedRows(current, rows), async () => importRowsRemote(supabase(), dataRef.current!, rows)),
     };
-  }, [bootError, commit, data, dialog, email, error, mode, period, reloadUser, router]);
+    // queueVersion: re-read the queue counts when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootError, commit, data, dialog, email, error, flushQueue, mode, offline, period, queueVersion, reloadUser, router, setUserId, userId]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }

@@ -342,6 +342,7 @@ export const ACCEPTED_FORMATS = [
   "Kinsenas CSV",
   ...STATEMENT_FORMATS.map((format) => format.label),
   "MariBank app transaction history (screenshot)",
+  "Bank or e-wallet app screenshot (GCash, BDO and others)",
 ];
 
 /** The format whose table header appears in the document, or null. */

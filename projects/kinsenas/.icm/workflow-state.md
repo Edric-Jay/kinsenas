@@ -1,7 +1,7 @@
 ---
 stage: development
-status: bill reminders, share to Kinsenas and payee rules reported; tests and build pass, lint at the 7-error baseline, APK rebuilt; payee_rules migration written, not applied; not committed
-handoff: projects/kinsenas/.icm/handoffs/2026-12-12T170000Z-frontend-developer.md
+status: receipt flow, subscriptions, payday review, app screenshots, widget, Mark paid, duplicates, goal deadlines and offline mode reported; tests and build pass, lint at the 7-error baseline, APK rebuilt; payee_rules migration still not applied; not committed
+handoff: projects/kinsenas/.icm/handoffs/2026-12-13T120000Z-frontend-developer.md
 ---
 # Project workflow state - where this project is now
 

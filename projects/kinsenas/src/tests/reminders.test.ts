@@ -41,8 +41,8 @@ describe("reminder planning", () => {
     const plan = planReminders(data([bill({})]), on, NOW);
     expect(plan.map(({ at, title, body, route }) => ({ at, title, body, route }))).toEqual([
       { at: "2026-12-13T09:00", title: "Sample Internet is due tomorrow", body: "₱1,500.00 to pay.", route: "/planner" },
-      { at: "2026-12-15T09:00", title: "It's payday", body: "Plan this period: check your take-home and set your limits.", route: "/budgets" },
-      { at: "2026-12-30T09:00", title: "It's payday", body: "Plan this period: check your take-home and set your limits.", route: "/budgets" },
+      { at: "2026-12-15T09:00", title: "It's payday", body: "Review this period: salary, plan, limits, bills and goals.", route: "/review" },
+      { at: "2026-12-30T09:00", title: "It's payday", body: "Review this period: salary, plan, limits, bills and goals.", route: "/review" },
       { at: "2027-01-13T09:00", title: "Sample Internet is due tomorrow", body: "₱1,500.00 to pay.", route: "/planner" },
     ]);
   });

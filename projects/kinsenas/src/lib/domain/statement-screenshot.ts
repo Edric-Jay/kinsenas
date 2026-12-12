@@ -32,7 +32,7 @@ export type ScreenshotParse = StatementParse & {
 
 export const MARI_APP_LABEL = "MariBank app transaction history (screenshot)";
 
-type Line = { page: number; top: number; bottom: number; words: ScreenWord[]; text: string };
+export type Line = { page: number; top: number; bottom: number; words: ScreenWord[]; text: string };
 
 const MONTHS: Record<string, string> = {
   jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
@@ -53,7 +53,7 @@ function median(values: number[]): number {
 }
 
 /** Words of one screenshot grouped into lines by their vertical centre. */
-function groupScreenLines(words: ScreenWord[]): Line[] {
+export function groupScreenLines(words: ScreenWord[]): Line[] {
   const tolerance = Math.max(4, median(words.map((word) => word.y1 - word.y0)) * 0.55);
   const sorted = words
     .filter((word) => word.text.trim() !== "")
@@ -90,7 +90,7 @@ function parseDateLine(text: string): { date: string; time: string } | null {
 }
 
 /** "1,469.06" as OCR may read it ("1.469.06", "1,469,06"): the last separator is the decimal point. */
-function amountValue(text: string): number | null {
+export function amountValue(text: string): number | null {
   const digits = text.replace(/[^\d.,]/g, "");
   const match = /^(.*\d)[.,](\d{2})$/.exec(digits);
   if (!match) return null;

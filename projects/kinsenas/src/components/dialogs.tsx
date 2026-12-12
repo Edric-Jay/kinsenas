@@ -26,10 +26,12 @@ import type { TransactionInput } from "@/lib/domain/mutate";
 import { Badge, Button, buttonVariants, Checkbox, Dialog, Field, Input, Label, MoneyInput, Select, Switch, TextArea } from "@/components/ui";
 import { matchKnownPayee, readReceipt } from "@/lib/domain/receipt";
 import { matchPayeeRule, ruleChoice } from "@/lib/domain/payee-rules";
-import { useWorkspace } from "@/components/workspace";
+import { paydaysUntil } from "@/lib/domain/goals";
+import { useWorkspace, type BillDraft } from "@/components/workspace";
 import { normalizeText, payeeSuggestions } from "@/lib/domain/search";
 import { ACCEPTED_FORMATS, detectStatementFormat, type StatementParse } from "@/lib/domain/statement-formats";
 import { looksLikeMariApp, MARI_APP_LABEL, parseMariAppWords } from "@/lib/domain/statement-screenshot";
+import { APP_SCREENSHOT_LABEL, looksLikeAppList, parseAppListWords } from "@/lib/domain/app-screenshot";
 import { inDateRange, NEW_OTHER_CATEGORY, OTHER_CATEGORY_NAME, planStatementImport, type PreviewRow, type PreviewStatus, type RowChoice, type TransferLink } from "@/lib/domain/statement-import";
 import { cn } from "@/lib/utils";
 
@@ -53,7 +55,7 @@ export function DialogHost() {
   if (dialog.kind === "limit") return <LimitDialog />;
   if (dialog.kind === "import") return <ImportDialog key={dialog.files ? fileKey(dialog.files) : "import"} files={dialog.files} />;
   if (dialog.kind === "shared") return <SharedDialog key={fileKey(dialog.files)} files={dialog.files} />;
-  if (dialog.kind === "bill") return <BillDialog key={dialog.id ?? "new"} billId={dialog.id} />;
+  if (dialog.kind === "bill") return <BillDialog key={dialog.id ?? dialog.draft?.name ?? "new"} billId={dialog.id} draft={dialog.draft} />;
   if (dialog.kind === "goal") return <GoalDialog goalId={dialog.id} />;
   if (dialog.kind === "link-bill") return <LinkBillDialog billId={dialog.billId} occurrenceDate={dialog.occurrenceDate} />;
   return null;
@@ -89,7 +91,7 @@ function SharedDialog({ files }: { files: File[] }) {
         </Button>
         {one ? null : <p className="-mt-1 text-xs text-muted-foreground">Share one receipt photo at a time.</p>}
         <Button type="button" variant="outline" onClick={() => workspace.openDialog({ kind: "import", files })}>
-          <ImageUp aria-hidden="true" /> MariBank app screenshots: import transactions
+          <ImageUp aria-hidden="true" /> Bank app screenshots: import transactions
         </Button>
       </div>
     </Dialog>
@@ -142,8 +144,6 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
   const sharedReceipt = dialog.kind === "expense" ? dialog.file : undefined;
   const [scanOpen, setScanOpen] = useState(dialog.kind === "expense" && (dialog.scan === true || Boolean(sharedReceipt)));
   const [receipt, setReceipt] = useState<ReceiptState | null>(null);
-  // A new expense filled from a receipt is reviewed on a summary before it is added.
-  const [confirming, setConfirming] = useState(false);
   const receiptReadId = useRef(0);
   const photo = receipt?.photo;
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo); }, [photo]);
@@ -195,7 +195,6 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
     const id = ++receiptReadId.current;
     const photoUrl = URL.createObjectURL(file);
     setReceipt({ step: "reading", photo: photoUrl });
-    setConfirming(false);
     setMessage(null);
     try {
       const { readReceiptPhoto } = await import("@/lib/ocr/read-receipt");
@@ -282,31 +281,9 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
     <Dialog
       open
       onOpenChange={(open) => { if (!open) workspace.closeDialog(); }}
-      title={existing ? "Edit transaction" : confirming ? "Confirm expense" : type === "income" ? "Add income" : type === "transfer" ? "Transfer money" : fromReceipt ? "Add expense from receipt" : "Add expense"}
-      description={confirming ? "Check these details. Nothing is added until you confirm." : "Amount, date, and account are required. Payee and note are stored as text."}
+      title={existing ? "Edit transaction" : type === "income" ? "Add income" : type === "transfer" ? "Transfer money" : fromReceipt ? "Add expense from receipt" : "Add expense"}
+      description="Amount, date, and account are required. Payee and note are stored as text."
     >
-      {confirming ? (
-        <ReceiptSummary
-          photo={photo}
-          amount={formatMoney(parsedAmount, currency)}
-          rows={[
-            ["Date", formatDisplayDate(date)],
-            ["Payee", payee.trim() || "None"],
-            ["Account", data.accounts.find((account) => account.id === accountId)?.name ?? "None"],
-            ...(split
-              ? lines.map((line, index): [string, string] => [
-                  `Line ${index + 1}`,
-                  `${data.categories.find((category) => category.id === line.categoryId)?.name ?? "No category"} · ${data.buckets.find((bucket) => bucket.id === line.bucketId)?.name ?? "No bucket"} · ${formatMoney(parseMoneyInput(line.amount) ?? 0, currency)}`,
-                ])
-              : [
-                  ["Category", data.categories.find((category) => category.id === categoryId)?.name ?? "None"] as [string, string],
-                  ["Bucket", data.buckets.find((bucket) => bucket.id === bucketId)?.name ?? "None"] as [string, string],
-                ]),
-            ...(note.trim() ? [["Note", note.trim()] as [string, string]] : []),
-            ...(pin && !split ? [["Saved expense", "Pinned for next time"] as [string, string]] : []),
-          ]}
-        />
-      ) : (
       <>
       {!existing && type === "expense" ? (
         scanOpen || receipt ? (
@@ -333,7 +310,7 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
                 {/* eslint-disable-next-line @next/next/no-img-element -- a local object URL, not an optimisable image */}
                 <img src={receipt.photo} alt="The scanned receipt" className="h-24 w-[4.5rem] shrink-0 rounded-lg border border-border object-cover" />
                 <p className="text-sm">
-                  Filled in from the receipt. Check the details, choose a category and bucket, then review it before it is added.
+                  Filled in from the receipt. Check the details and choose a category and bucket, then add it.
                 </p>
               </div>
             ) : (
@@ -519,20 +496,10 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
         </div>
       ) : null}
       </>
-      )}
-      {check.ok || confirming ? null : <ul className="text-sm text-muted-foreground">{check.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      {check.ok ? null : <ul className="text-sm text-muted-foreground">{check.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
       {message ? <p role="alert" className="text-sm text-destructive">{message}</p> : null}
       <div className="flex flex-wrap gap-2">
-        {confirming ? (
-          <>
-            <Button type="button" disabled={!check.ok} onClick={() => void save()}>Confirm and add</Button>
-            <Button type="button" variant="outline" onClick={() => setConfirming(false)}>Back to edit</Button>
-          </>
-        ) : fromReceipt ? (
-          <Button type="button" disabled={!check.ok} onClick={() => setConfirming(true)}>Review before adding</Button>
-        ) : (
-          <Button type="button" disabled={!check.ok} onClick={() => void save()}>Save</Button>
-        )}
+        <Button type="button" disabled={!check.ok} onClick={() => void save()}>{fromReceipt ? "Add expense" : "Save"}</Button>
         {existing ? <Button type="button" variant="destructive" onClick={() => setConfirmDelete(true)}><Trash2 aria-hidden="true" /> Delete</Button> : null}
       </div>
       {confirmDelete && existing ? (
@@ -542,31 +509,6 @@ function TransactionDialog({ dialog }: { dialog: TransactionDialogRequest }) {
         </div>
       ) : null}
     </Dialog>
-  );
-}
-
-function ReceiptSummary({ photo, amount, rows }: { photo?: string; amount: string; rows: [string, string][] }) {
-  return (
-    <section aria-label="Expense to add" className="grid gap-4">
-      <div className="flex items-center gap-3">
-        {photo ? (
-          /* eslint-disable-next-line @next/next/no-img-element -- a local object URL, not an optimisable image */
-          <img src={photo} alt="The scanned receipt" className="h-20 w-14 shrink-0 rounded-lg border border-border object-cover" />
-        ) : null}
-        <div className="grid gap-0.5">
-          <p className="text-sm text-muted-foreground">Add this expense?</p>
-          <p className="amount text-2xl font-bold text-negative">−{amount}</p>
-        </div>
-      </div>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border border-border p-3 text-sm">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 break-words font-medium">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
   );
 }
 
@@ -908,19 +850,21 @@ function ImportDialog({ files: sharedFiles }: { files?: File[] }) {
         setPdf({ step: "error", message: result.message });
         return;
       }
-      if (!looksLikeMariApp(result.words)) {
+      const mari = looksLikeMariApp(result.words);
+      if (!mari && !looksLikeAppList(result.words)) {
         setPdf({
           step: "error",
-          message: `This doesn't look like the MariBank app's transaction history. Screenshots are read for: ${MARI_APP_LABEL}. Crop out anything else and try again.`,
+          message: "No transactions found. Screenshots are read for the MariBank app and for other bank and e-wallet app lists (GCash, BDO and others) that show dates and amounts. Crop out anything else and try again.",
         });
         return;
       }
-      const parse = parseMariAppWords(result.words);
+      const parse = mari ? parseMariAppWords(result.words) : parseAppListWords(result.words);
       const notes = [
         parse.cancelled > 0 ? `${parse.cancelled} cancelled ${parse.cancelled === 1 ? "item" : "items"} left out` : "",
         parse.overlap > 0 ? `${parse.overlap} ${parse.overlap === 1 ? "item" : "items"} seen in two screenshots counted once` : "",
       ].filter(Boolean);
-      setPdf({ step: "ready", label: MARI_APP_LABEL, parse, notes });
+      if (!mari) notes.push("read without knowing this app's layout, so check each row");
+      setPdf({ step: "ready", label: mari ? MARI_APP_LABEL : APP_SCREENSHOT_LABEL, parse, notes });
     } catch {
       if (id !== readId.current) return;
       setPdf({ step: "error", message: "The screenshot reader could not start. Pick the files again." });
@@ -1273,10 +1217,12 @@ function ImportDialog({ files: sharedFiles }: { files?: File[] }) {
   );
 }
 
-function BillDialog({ billId }: { billId?: string }) {
+function BillDialog({ billId, draft }: { billId?: string; draft?: BillDraft }) {
   const workspace = useWorkspace();
   const data = workspace.data;
-  const existing = billId ? data?.bills.find((bill) => bill.id === billId) : undefined;
+  // A new bill may start from a draft (a detected subscription); it is still only saved from this form.
+  const stored = billId ? data?.bills.find((bill) => bill.id === billId) : undefined;
+  const existing = stored ?? (draft ? { ...draft, endAfter: null, endDate: null, every: 1, principal: null } : undefined);
   const formId = useId();
   const today = todayISO();
   const [name, setName] = useState(existing?.name ?? "");
@@ -1313,15 +1259,15 @@ function BillDialog({ billId }: { billId?: string }) {
   const cleanSchedule = { ...schedule, endDate: schedule.endDate || null };
   const preview = ready ? nextOccurrences(cleanSchedule, due > today ? due : today, 3) : [];
   const final = ready ? finalOccurrence(cleanSchedule) : null;
-  const handled = existing
-    ? data.billPayments.filter((payment) => payment.billId === existing.id).sort((a, b) => b.occurrenceDate.localeCompare(a.occurrenceDate)).slice(0, 6)
+  const handled = stored
+    ? data.billPayments.filter((payment) => payment.billId === stored.id).sort((a, b) => b.occurrenceDate.localeCompare(a.occurrenceDate)).slice(0, 6)
     : [];
   const unitLabel = unit === "once" ? null : BILL_UNIT_LABELS[unit];
 
   async function save() {
     if (parsed === null) return;
     const result = await workspace.saveBill({
-      id: existing?.id,
+      id: stored?.id,
       name,
       expectedAmount: parsed,
       ...cleanSchedule,
@@ -1338,7 +1284,7 @@ function BillDialog({ billId }: { billId?: string }) {
     <Dialog
       open
       onOpenChange={(open) => { if (!open) workspace.closeDialog(); }}
-      title={existing ? "Edit bill" : "Add bill"}
+      title={stored ? "Edit bill" : "Add bill"}
       description="Monthly and yearly due dates move to the last day of a short month."
     >
       <Field label="Name" htmlFor={`${formId}-name`}><Input id={`${formId}-name`} value={name} onChange={(event) => setName(event.target.value)} /></Field>
@@ -1434,16 +1380,27 @@ function BillDialog({ billId }: { billId?: string }) {
       {message ? <p role="alert" className="text-sm text-destructive">{message}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={!ready} onClick={() => void save()}>Save bill</Button>
-        {existing ? <Button type="button" variant="destructive" onClick={() => setConfirmDelete(true)}><Trash2 aria-hidden="true" /> Delete</Button> : null}
+        {stored ? <Button type="button" variant="destructive" onClick={() => setConfirmDelete(true)}><Trash2 aria-hidden="true" /> Delete</Button> : null}
       </div>
-      {confirmDelete && existing ? (
+      {confirmDelete && stored ? (
         <div className="grid gap-2 rounded-lg border border-border p-3">
-          <p>Delete {existing.name}? Its paid and skipped marks go too. Expenses already recorded stay in your transactions.</p>
-          <Button type="button" variant="destructive" onClick={() => void workspace.deleteBill(existing.id).then((result) => result.ok ? workspace.closeDialog() : setMessage(result.error))}><Trash2 aria-hidden="true" /> Confirm delete</Button>
+          <p>Delete {stored.name}? Its paid and skipped marks go too. Expenses already recorded stay in your transactions.</p>
+          <Button type="button" variant="destructive" onClick={() => void workspace.deleteBill(stored.id).then((result) => result.ok ? workspace.closeDialog() : setMessage(result.error))}><Trash2 aria-hidden="true" /> Confirm delete</Button>
         </div>
       ) : null}
     </Dialog>
   );
+}
+
+/** "About ₱2,000 per payday for 6 paydays": what a target date asks for, while the goal is edited. */
+function goalHint(data: { paydays: string[]; currency: string } | null, target: number | null, saved: number | null, date: string): string | undefined {
+  if (!data || target === null || saved === null || !isValidISODate(date)) return undefined;
+  const today = todayISO();
+  const remaining = roundMoney(target - saved);
+  if (remaining <= 0) return "Already reached.";
+  if (date < today) return "This date has passed.";
+  const paydays = paydaysUntil(data.paydays, today, date);
+  return `About ${formatMoney(roundMoney(remaining / paydays), data.currency)} per payday for ${paydays} ${paydays === 1 ? "payday" : "paydays"}.`;
 }
 
 function GoalDialog({ goalId }: { goalId?: string }) {
@@ -1462,7 +1419,7 @@ function GoalDialog({ goalId }: { goalId?: string }) {
       <Field label="Name" htmlFor={`${formId}-name`}><Input id={`${formId}-name`} value={name} onChange={(event) => setName(event.target.value)} /></Field>
       <Field label="Target" htmlFor={`${formId}-target`}><MoneyInput id={`${formId}-target`} currency={workspace.data?.currency ?? "PHP"} value={target} onChange={(event) => setTarget(event.target.value)} /></Field>
       <Field label="Saved" htmlFor={`${formId}-saved`}><MoneyInput id={`${formId}-saved`} currency={workspace.data?.currency ?? "PHP"} value={saved} onChange={(event) => setSaved(event.target.value)} /></Field>
-      <Field label="Target date" htmlFor={`${formId}-date`}><Input id={`${formId}-date`} type="date" value={targetDate} onChange={(event) => setTargetDate(event.target.value)} /></Field>
+      <Field label="Target date" htmlFor={`${formId}-date`} hint={goalHint(workspace.data, targetAmount, savedAmount, targetDate)}><Input id={`${formId}-date`} type="date" value={targetDate} onChange={(event) => setTargetDate(event.target.value)} /></Field>
       {message ? <p role="alert" className="text-sm text-destructive">{message}</p> : null}
       <Button type="button" disabled={!name.trim() || targetAmount === null || savedAmount === null} onClick={() => void workspace.saveGoal({ id: existing?.id, name, targetAmount: targetAmount ?? 0, savedAmount: savedAmount ?? 0, targetDate: targetDate || null }).then((result) => result.ok ? workspace.closeDialog() : setMessage(result.error))}>Save goal</Button>
     </Dialog>

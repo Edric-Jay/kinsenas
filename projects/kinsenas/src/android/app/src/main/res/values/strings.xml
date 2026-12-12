@@ -5,4 +5,7 @@
     <string name="package_name">app.kinsenas</string>
     <string name="custom_url_scheme">app.kinsenas</string>
     <string name="share_label">Kinsenas</string>
+    <string name="widget_label">Left to spend</string>
+    <string name="widget_empty">Open Kinsenas</string>
+    <string name="widget_description">Left to spend, days to payday and your next bill</string>
 </resources>

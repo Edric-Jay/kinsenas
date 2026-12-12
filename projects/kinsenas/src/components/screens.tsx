@@ -37,6 +37,8 @@ import { BackupActions } from "@/components/backup";
 import { InstallAppButton } from "@/components/pwa";
 import { PayeeRulesCard } from "@/components/payee-rules-card";
 import { RemindersCard } from "@/components/reminders-card";
+import { PaydayReviewBanner } from "@/components/payday-review";
+import { DuplicatesCard, DuplicatesHint, GoalPlanLine, SubscriptionsCard } from "@/components/insights";
 import {
   Badge,
   Button,
@@ -309,6 +311,7 @@ export function OverviewScreen() {
         const recent = sortNewest(rows).slice(0, 5);
         return (
           <div className="grid min-w-0 gap-4">
+            <PaydayReviewBanner period={period} />
             <section aria-label="Left to spend" className="hero-surface min-w-0 rounded-[24px] p-5 shadow-pop md:p-7">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold text-white/80">Left to spend</p>
@@ -518,6 +521,7 @@ export function TransactionsScreen() {
         return (
           <>
             <div className="grid gap-3">
+              <DuplicatesHint data={data} />
               <div className="flex min-w-0 gap-2">
                 <div className="relative min-w-0 flex-1">
                   <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -860,6 +864,7 @@ export function PlannerScreen() {
                 )}
                 </>}
               </Card>
+              <SubscriptionsCard data={data} today={today} />
               {data.bills.length > 0 ? (
                 <Card aria-labelledby="all-bills-title">
                   <SectionTitle id="all-bills-title">All bills</SectionTitle>
@@ -933,6 +938,7 @@ export function PlannerScreen() {
                               <span className="amount">{formatMoney(goal.savedAmount, data.currency)} of {formatMoney(goal.targetAmount, data.currency)}</span>
                               {goal.targetDate ? <span>By {formatDisplayDate(goal.targetDate)}</span> : null}
                             </span>
+                            <GoalPlanLine goal={goal} data={data} today={today} period={workspace.period} />
                           </button>
                         </li>
                       );
@@ -1151,6 +1157,7 @@ export function SettingsScreen() {
             <CategoryList data={data} kind="expense" />
             <PayeeRulesCard data={data} />
             <RemindersCard data={data} />
+            <DuplicatesCard data={data} />
             <Card aria-labelledby="data-title">
               <SectionTitle id="data-title">Data</SectionTitle>
               <p className="mt-0.5 text-xs text-muted-foreground">CSV columns:</p>

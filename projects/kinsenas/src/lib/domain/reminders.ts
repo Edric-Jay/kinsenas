@@ -24,7 +24,15 @@ export const REMINDER_DAY_CHOICES = [0, 1, 2, 3, 7] as const;
 export const REMINDER_HORIZON_DAYS = 45;
 export const REMINDER_MAX = 60;
 
-export type PlannedReminder = { id: number; at: string; title: string; body: string; route: string };
+export type PlannedReminder = {
+  id: number;
+  at: string;
+  title: string;
+  body: string;
+  route: string;
+  /** Set on bill reminders, for the "Mark paid" button. */
+  bill?: { id: string; dueDate: string };
+};
 
 /** Settings read from storage, with anything missing or invalid replaced by the default. */
 export function cleanReminderSettings(raw: unknown): ReminderSettings {
@@ -83,6 +91,7 @@ export function planReminders(
         title: `${bill.name} is due ${whenText(diffDays(due, day))}`,
         body: info.state === "partly" ? `${amount} left to pay of ${formatMoney(bill.expectedAmount, data.currency)}.` : `${amount} to pay.`,
         route: "/planner",
+        bill: { id: bill.id, dueDate: due },
       });
     }
   }
@@ -94,8 +103,8 @@ export function planReminders(
         id: reminderId(`payday:${payday}`),
         at: `${payday}T${settings.time}`,
         title: "It's payday",
-        body: "Plan this period: check your take-home and set your limits.",
-        route: "/budgets",
+        body: "Review this period: salary, plan, limits, bills and goals.",
+        route: "/review",
       });
     }
   }

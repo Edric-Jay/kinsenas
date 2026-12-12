@@ -212,7 +212,7 @@ describe("statement amounts and detection", () => {
     if (parsed.ok) return;
     expect(parsed.errors[0].message).toBe("Header must be date,type,amount,account,destination_account,category,budget_bucket,payee,note.");
     expect(parsed.errors[1].message).toBe(
-      "Kinsenas reads these formats: Kinsenas CSV; MariBank savings statement (PDF); BDO account transaction export (PDF); GCash transaction history (PDF); MariBank app transaction history (screenshot).",
+      "Kinsenas reads these formats: Kinsenas CSV; MariBank savings statement (PDF); BDO account transaction export (PDF); GCash transaction history (PDF); MariBank app transaction history (screenshot); Bank or e-wallet app screenshot (GCash, BDO and others).",
     );
   });
 });

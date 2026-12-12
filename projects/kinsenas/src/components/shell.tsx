@@ -17,6 +17,7 @@ import {
   Receipt,
   ScanLine,
   Settings,
+  CalendarCheck,
   UserRound,
   Wallet,
   type LucideIcon,
@@ -26,6 +27,7 @@ import { activeAccounts } from "@/lib/domain/ledger";
 import { Button, Menu, MenuItem, MenuSeparator, Sheet, SheetRow } from "@/components/ui";
 import { DialogHost } from "@/components/dialogs";
 import { NativeBridge } from "@/components/native-bridge";
+import { SyncBanner } from "@/components/sync-banner";
 import { useWorkspace, type DialogRequest } from "@/components/workspace";
 import { dueSoonCount } from "@/lib/domain/bills";
 import { todayISO } from "@/lib/domain/dates";
@@ -41,6 +43,7 @@ const PRIMARY_NAV: NavItem[] = [
 
 const SIDE_NAV: NavItem[] = [
   ...PRIMARY_NAV,
+  { href: "/review", label: "Payday review", icon: CalendarCheck },
   { href: "/accounts", label: "Accounts", icon: Landmark },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
@@ -152,6 +155,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           id="content"
           className="mx-auto w-full min-w-0 max-w-[1120px] px-4 pt-4 pb-[calc(8.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6 md:pb-12"
         >
+          <SyncBanner />
           {children}
         </main>
         <nav aria-label="Primary" className="fixed inset-x-0 bottom-0 z-40 print:hidden border-t border-border bg-surface/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg md:hidden">
@@ -241,6 +245,7 @@ function useAccountActions() {
   const router = useRouter();
   const workspace = useWorkspace();
   const rows: { key: string; label: string; icon: LucideIcon; run: () => void }[] = [
+    { key: "review", label: "Payday review", icon: CalendarCheck, run: () => router.push("/review") },
     { key: "accounts", label: "Accounts", icon: Landmark, run: () => router.push("/accounts") },
     { key: "settings", label: "Settings", icon: Settings, run: () => router.push("/settings") },
   ];

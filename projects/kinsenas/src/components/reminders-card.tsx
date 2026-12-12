@@ -114,6 +114,11 @@ export function RemindersCard({ data }: { data: WorkspaceData }) {
           )}
         </div>
       )}
+      {supported ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Home screen widget: touch and hold your home screen, tap Widgets, then pick Kinsenas. It shows left to spend, days to payday and your next bill.
+        </p>
+      ) : null}
       {supported && settings.enabled ? (
         <Button type="button" variant="ghost" className="mt-2 justify-self-start px-0 text-xs" onClick={() => save({ ...DEFAULT_REMINDERS, enabled: true })}>
           Reset to 1 day before at 09:00
